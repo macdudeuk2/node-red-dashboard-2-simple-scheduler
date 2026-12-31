@@ -300,7 +300,8 @@ module.exports = function (RED) {
       if (schedule.type === 'weekly' && schedule.startTime && schedule.endTime &&
           !node.timers[schedule.id + '-weekly-end'] &&
           isInWeeklyTimespan(schedule, node.timezone, new Date())) {
-        node.triggerSchedule(schedule, 'start')
+        // Defer the output until Node-RED has finished wiring the flow.
+        node.triggerScheduleSoon(schedule, 'start')
       }
       
       const nextTime = calculateNextOccurrence(schedule, node.timezone, new Date())
@@ -327,11 +328,27 @@ module.exports = function (RED) {
           node.scheduleTimespanEnd(schedule)
         }
       } else if (schedule.type === 'timespan' && isInTimespan(schedule, node.timezone, new Date())) {
-        node.triggerSchedule(schedule, 'start')
+        // Defer the output until Node-RED has finished wiring the flow.
+        node.triggerScheduleSoon(schedule, 'start')
         node.scheduleTimespanEnd(schedule)
       }
     }
     
+    // Startup recovery can run while the node is still being constructed,
+    // before output wires are attached. Queue those sends until the flow is live.
+    node.triggerScheduleSoon = function (schedule, event) {
+      const key = schedule.id + '-recover-' + event
+      if (node.timers[key]) {
+        clearTimeout(node.timers[key])
+      }
+      node.timers[key] = setTimeout(() => {
+        delete node.timers[key]
+        if (schedule.enabled) {
+          node.triggerSchedule(schedule, event)
+        }
+      }, 50)
+    }
+
     // Trigger a schedule
     node.triggerSchedule = function (schedule, event) {
       let rawPayload = event === 'start' ? schedule.payloadOn : schedule.payloadOff

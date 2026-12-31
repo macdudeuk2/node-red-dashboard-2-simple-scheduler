@@ -741,10 +741,8 @@ export default {
 .simple-scheduler {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   color: #1f2328;
-  background: #fff;
-  border: 1px solid #e1e3e8;
-  border-radius: 8px;
-  padding: 14px 14px 6px;
+  background: transparent;
+  padding: 2px 0 0;
   box-sizing: border-box;
 }
 
