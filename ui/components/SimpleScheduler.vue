@@ -31,6 +31,7 @@
             :disabled="!schedule.enabled"
             class="btn-play"
             :title="schedule.enabled ? 'Trigger now' : 'Enable schedule to trigger'"
+            :aria-label="schedule.enabled ? 'Trigger now' : 'Enable schedule to trigger'"
           >
             <span class="play-icon" aria-hidden="true"></span>
           </button>
@@ -51,6 +52,7 @@
               @click="toggleMenu(schedule.id, $event)"
               class="btn-menu"
               title="More actions"
+              aria-label="More actions"
             >
               ⋮
             </button>
