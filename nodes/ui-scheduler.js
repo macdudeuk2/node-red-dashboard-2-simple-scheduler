@@ -1,4 +1,4 @@
-const version = '1.1.3'
+const version = '1.2.0'
 const packageName = '@macdudeuk/node-red-dashboard-2-simple-scheduler'
 
 /* eslint-disable no-unused-vars */
@@ -206,6 +206,7 @@ module.exports = function (RED) {
     
     // Get the Dashboard 2.0 group this widget belongs to
     const group = RED.nodes.getNode(config.group)
+    const base = group ? group.getBase() : null
     
     node.timezone = config.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone
     node.persistence = config.persistence || 'context' // 'context' or 'file'
@@ -214,6 +215,7 @@ module.exports = function (RED) {
     // Schedule storage
     node.schedules = []
     node.timers = {}
+    node.schedulesReady = false
     
     // Load schedules from persistence
     node.loadSchedules = function (callback) {
@@ -298,7 +300,8 @@ module.exports = function (RED) {
       if (schedule.type === 'weekly' && schedule.startTime && schedule.endTime &&
           !node.timers[schedule.id + '-weekly-end'] &&
           isInWeeklyTimespan(schedule, node.timezone, new Date())) {
-        node.triggerSchedule(schedule, 'start')
+        // Defer the output until Node-RED has finished wiring the flow.
+        node.triggerScheduleSoon(schedule, 'start')
       }
       
       const nextTime = calculateNextOccurrence(schedule, node.timezone, new Date())
@@ -325,11 +328,27 @@ module.exports = function (RED) {
           node.scheduleTimespanEnd(schedule)
         }
       } else if (schedule.type === 'timespan' && isInTimespan(schedule, node.timezone, new Date())) {
-        node.triggerSchedule(schedule, 'start')
+        // Defer the output until Node-RED has finished wiring the flow.
+        node.triggerScheduleSoon(schedule, 'start')
         node.scheduleTimespanEnd(schedule)
       }
     }
     
+    // Startup recovery can run while the node is still being constructed,
+    // before output wires are attached. Queue those sends until the flow is live.
+    node.triggerScheduleSoon = function (schedule, event) {
+      const key = schedule.id + '-recover-' + event
+      if (node.timers[key]) {
+        clearTimeout(node.timers[key])
+      }
+      node.timers[key] = setTimeout(() => {
+        delete node.timers[key]
+        if (schedule.enabled) {
+          node.triggerSchedule(schedule, event)
+        }
+      }, 50)
+    }
+
     // Trigger a schedule
     node.triggerSchedule = function (schedule, event) {
       let rawPayload = event === 'start' ? schedule.payloadOn : schedule.payloadOff
@@ -424,9 +443,48 @@ module.exports = function (RED) {
       node.timers = {}
     }
     
+    // Publish the current list to Dashboard's stores and every open browser.
+    // Standard widget-load (re-attached after a full deploy) returns this stored
+    // state, so pages refill without waiting for a custom socket listener.
+    node.buildUiMessage = function () {
+      return {
+        payload: {
+          command: 'schedules-updated',
+          schedules: node.schedules,
+          timezone: node.timezone,
+          ready: node.schedulesReady
+        },
+        ui_update: {
+          schedules: node.schedules,
+          timezone: node.timezone,
+          schedulesReady: node.schedulesReady
+        }
+      }
+    }
+
+    node.publishSchedules = function () {
+      if (!base || !node.schedulesReady) return
+      const msg = node.buildUiMessage()
+      try {
+        base.stores.state.set(base, node, null, 'schedules', node.schedules)
+        base.stores.state.set(base, node, null, 'timezone', node.timezone)
+        base.stores.state.set(base, node, null, 'schedulesReady', true)
+        base.stores.data.save(base, node, msg)
+      } catch (err) {
+        node.error('Error storing scheduler state: ' + err.message)
+      }
+      try {
+        base.emit('msg-input:' + node.id, msg, node)
+      } catch (err) {
+        node.error('Error broadcasting schedules: ' + err.message)
+      }
+    }
+
     // Initialize - load schedules then start them
     node.loadSchedules(() => {
+      node.schedulesReady = true
       node.startAllSchedules()
+      node.publishSchedules()
     })
     
     // Handle input messages (from UI or programmatic control)
@@ -459,14 +517,7 @@ module.exports = function (RED) {
             
             node.saveSchedules()
             node.startAllSchedules()
-            
-            // Send status update to UI
-            node.send([null, {
-              payload: {
-                command: 'schedules-updated',
-                schedules: node.schedules
-              }
-            }])
+            node.publishSchedules()
           } catch (err) {
             node.error('Error adding/updating schedule: ' + err.message)
           }
@@ -477,23 +528,12 @@ module.exports = function (RED) {
             node.schedules = node.schedules.filter(s => s.id !== scheduleId)
             node.saveSchedules()
             node.startAllSchedules()
-            
-            node.send([null, {
-              payload: {
-                command: 'schedules-updated',
-                schedules: node.schedules
-              }
-            }])
+            node.publishSchedules()
           } catch (err) {
             node.error('Error removing schedule: ' + err.message)
           }
         } else if (action === 'list') {
-          node.send([null, {
-            payload: {
-              command: 'schedules-updated',
-              schedules: node.schedules
-            }
-          }])
+          node.publishSchedules()
         } else if (action === 'enable' || action === 'disable') {
           try {
             const scheduleId = payload
@@ -513,6 +553,7 @@ module.exports = function (RED) {
               node.saveSchedules()
               node.stopAllSchedules()
               node.startAllSchedules()
+              node.publishSchedules()
             }
           } catch (err) {
             node.error('Error toggling schedule: ' + err.message)
@@ -553,14 +594,7 @@ module.exports = function (RED) {
           
           node.saveSchedules()
           node.startAllSchedules()
-          
-          // Send status update to UI
-          node.send([null, {
-            payload: {
-              command: 'schedules-updated',
-              schedules: node.schedules
-            }
-          }])
+          node.publishSchedules()
         } catch (err) {
           node.error('Error adding/updating schedule: ' + err.message)
         }
@@ -571,23 +605,12 @@ module.exports = function (RED) {
           node.schedules = node.schedules.filter(s => s.id !== scheduleId)
           node.saveSchedules()
           node.startAllSchedules()
-          
-          node.send([null, {
-            payload: {
-              command: 'schedules-updated',
-              schedules: node.schedules
-            }
-          }])
+          node.publishSchedules()
         } catch (err) {
           node.error('Error removing schedule: ' + err.message)
         }
       } else if (command === 'list') {
-        node.send([null, {
-          payload: {
-            command: 'schedules-updated',
-            schedules: node.schedules
-          }
-        }])
+        node.publishSchedules()
       } else if (command === 'enable' || command === 'disable') {
         try {
           const scheduleId = msg.payload
@@ -607,13 +630,7 @@ module.exports = function (RED) {
             node.saveSchedules()
             node.stopAllSchedules()
             node.startAllSchedules()
-            
-            node.send([null, {
-              payload: {
-                command: 'schedules-updated',
-                schedules: node.schedules
-              }
-            }])
+            node.publishSchedules()
           }
         } catch (err) {
           node.error('Error toggling schedule: ' + err.message)
@@ -627,57 +644,56 @@ module.exports = function (RED) {
       }
     })
     
+    // UI actions arrive through Dashboard's standard widget-action path.
+    // Those listeners are restored after a full deploy; custom onSocket
+    // listeners are not. Swallow the action here so it is not forwarded
+    // to the flow output.
+    const UI_ACTIONS = {
+      list: true,
+      add: true,
+      update: true,
+      remove: true,
+      delete: true,
+      enable: true,
+      disable: true,
+      trigger: true
+    }
+    const nativeSend = node.send.bind(node)
+    node.send = function (msg) {
+      const candidate = Array.isArray(msg) ? msg[0] : msg
+      if (candidate && typeof candidate === 'object' && candidate.action && UI_ACTIONS[candidate.action] && candidate.schedule === undefined) {
+        handleWidgetAction(candidate)
+        return
+      }
+      return nativeSend(msg)
+    }
+
     // Register widget with Dashboard 2.0
     if (group) {
       const evts = {
-        onSocket: {
-          'widget-action': function (conn, id, msg) {
-            if (id === node.id && msg && msg.action) {
-              const inputMsg = {
-                action: msg.action,
-                payload: msg.payload
-              }
-              handleWidgetAction(inputMsg, conn, id)
-            }
-          },
-          'widget-load': function (conn, id) {
-            if (id === node.id) {
-              conn.emit('msg-input:' + id, {
-                payload: {
-                  command: 'schedules-updated',
-                  schedules: node.schedules
-                }
-              })
-            }
-          }
-        }
+        onAction: true
       }
-      // Pass node name to widget
+      // Pass node name and resolved timezone to widget
       const widgetConfig = {
         ...config,
-        name: node.name
+        name: node.name,
+        timezone: node.timezone
       }
       group.register(node, widgetConfig, evts)
+      if (node.schedulesReady) {
+        node.publishSchedules()
+      }
     } else {
       node.error('No group configured')
     }
     
     // Function to handle widget actions
-    function handleWidgetAction(msg, conn, widgetId) {
+    function handleWidgetAction(msg) {
       const action = msg.action
       const payload = msg.payload
       
       if (action === 'list') {
-        // Send current schedules to UI via socket
-        const response = {
-          payload: {
-            command: 'schedules-updated',
-            schedules: node.schedules
-          }
-        }
-        if (conn && widgetId) {
-          conn.emit('msg-input:' + widgetId, response)
-        }
+        node.publishSchedules()
       } else if (action === 'add' || action === 'update') {
         try {
           const schedule = payload
@@ -700,38 +716,18 @@ module.exports = function (RED) {
           
           node.saveSchedules()
           node.startAllSchedules()
-          
-          // Send updated schedules to UI via socket
-          const response = {
-            payload: {
-              command: 'schedules-updated',
-              schedules: node.schedules
-            }
-          }
-          if (conn && widgetId) {
-            conn.emit('msg-input:' + widgetId, response)
-          }
+          node.publishSchedules()
         } catch (err) {
           node.error('Error adding/updating schedule: ' + err.message)
         }
-      } else if (action === 'remove') {
+      } else if (action === 'remove' || action === 'delete') {
         try {
           const scheduleId = payload
           node.stopAllSchedules()
           node.schedules = node.schedules.filter(s => s.id !== scheduleId)
           node.saveSchedules()
           node.startAllSchedules()
-          
-          const response = {
-            payload: {
-              command: 'schedules-updated',
-              schedules: node.schedules
-            }
-          }
-          if (conn && widgetId) {
-            conn.emit('msg-input:' + widgetId, response)
-          }
-          node.send([null, response])
+          node.publishSchedules()
         } catch (err) {
           node.error('Error removing schedule: ' + err.message)
         }
@@ -754,17 +750,7 @@ module.exports = function (RED) {
             node.saveSchedules()
             node.stopAllSchedules()
             node.startAllSchedules()
-            
-            const response = {
-              payload: {
-                command: 'schedules-updated',
-                schedules: node.schedules
-              }
-            }
-            if (conn && widgetId) {
-              conn.emit('msg-input:' + widgetId, response)
-            }
-            node.send([null, response])
+            node.publishSchedules()
           }
         } catch (err) {
           node.error('Error toggling schedule: ' + err.message)

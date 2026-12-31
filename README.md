@@ -132,6 +132,12 @@ The scheduler uses timezone-aware date handling with automatic DST (Daylight Sav
 
 ## Changelog
 
+### 1.2.0
+- **Fix:** Schedules now reload on open dashboard pages after a full deploy or Node-RED restart, without needing a page refresh. The widget uses Dashboard 2.0's standard load and state store, and every browser is updated when a schedule is added, edited, deleted, or switched on or off.
+- **Fix:** The list shows "Loading…" until the first schedule list arrives, instead of "No schedules configured yet".
+- **Changed:** Restyled the list and edit dialog to match the compact light layout: white cards, grey outlined buttons, dark enable switches, and plain-English timing and status lines. Payload settings are under Advanced in the edit dialog.
+- The 1.1.3 scheduling fixes are unchanged: mid-window timespan/weekly recovery, and timespan events that reschedule the next day.
+
 ### 1.1.3
 - **Fix:** Timespan and weekly timespan schedules now recover correctly after a Node-RED restart or re-deploy that occurs mid-window. The start event fires immediately and the end event is scheduled for the correct time.
 - **Fix:** Timespan end events now properly reschedule the next day's cycle, preventing schedules from going dormant after the first run.
